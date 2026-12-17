@@ -48,11 +48,12 @@ impl EventSpan for RetainedNote {
 }
 
 // A live (raw) note: gated by the physical key, `running` carries the emitted note-on's id once started
-// (mirrors TS `RawNote`).
+// (mirrors TS `RawNote`). `held` is a key released under the sustain pedal.
 struct RawNote {
     pitch: u8,
     velocity: f32,
     gate: bool,
+    held: bool,
     running: Option<u64>
 }
 
@@ -82,6 +83,8 @@ pub struct NoteSequencer {
     clip_read: ClipRead,
     retainer: EventSpanRetainer<RetainedNote>,
     raw_notes: Vec<RawNote>,
+    sustain: bool,
+    reading: bool,
     audition_queue: Vec<ScheduledNote>,
     audition_retainer: EventSpanRetainer<RetainedNote>,
     random: Decisions,
@@ -99,6 +102,8 @@ impl NoteSequencer {
             clip_read: ClipRead::Advance,
             retainer: EventSpanRetainer::new(),
             raw_notes: Vec::new(),
+            sustain: false,
+            reading: false,
             audition_queue: Vec::new(),
             audition_retainer: EventSpanRetainer::new(),
             random: Decisions {random: HostRandom::new(), winners: Vec::with_capacity(256), members: Vec::with_capacity(256)},
@@ -128,12 +133,27 @@ impl NoteSequencer {
     pub fn bind_seed(&mut self, cell: Rc<Cell<u32>>) {
         self.random.random.bind_seed(cell);
     }
+
+    // Ends what the pedal holds, of one pitch or of all. A held note that never started is dropped.
+    fn release_held(&mut self, pitch: Option<u8>) {
+        self.raw_notes.retain_mut(|note| {
+            if !note.held || pitch.is_some_and(|pitch| note.pitch != pitch) {
+                return true;
+            }
+            note.held = false;
+            note.running.is_some()
+        });
+    }
 }
 
 impl NoteEventSource for NoteSequencer {
     fn process_notes(&mut self, from: f64, to: f64, flags: BlockFlags, sink: &mut dyn FnMut(Event)) {
         let read = flags.has(BlockFlags::TRANSPORTING | BlockFlags::PLAYING);
         let discontinuous = flags.discontinuous();
+        if self.reading && !read {
+            self.release_held(None); // a transport stop ends what the pedal holds
+        }
+        self.reading = read;
         if !read || discontinuous {
             self.retainer.drain_all(|retained|
                 sink(Event::NoteComplete {id: retained.id, position: from, pitch: retained.pitch}));
@@ -164,7 +184,7 @@ impl NoteEventSource for NoteSequencer {
                 sink(Event::NoteStart {id, position: from, duration: f64::INFINITY, pitch, cent: 0.0, velocity});
                 self.raw_notes[index].running = Some(id);
             }
-            if self.raw_notes[index].gate {
+            if self.raw_notes[index].gate || self.raw_notes[index].held {
                 index += 1;
             } else {
                 let RawNote {pitch, running, ..} = self.raw_notes.remove(index);
@@ -264,8 +284,10 @@ impl NoteEventSource for NoteSequencer {
         });
     }
 
+    // A restruck pitch ends the voice the pedal holds, so the same pitch never stacks.
     fn push_raw_note_on(&mut self, pitch: u8, velocity: f32) {
-        self.raw_notes.push(RawNote {pitch, velocity, gate: true, running: None});
+        self.release_held(Some(pitch));
+        self.raw_notes.push(RawNote {pitch, velocity, gate: true, held: false, running: None});
     }
 
     // Gate off the FIRST held note of that pitch; a never-started one (pressed and released between
@@ -276,10 +298,20 @@ impl NoteEventSource for NoteSequencer {
             .position(|note| note.pitch == pitch && note.gate) else {
             return;
         };
-        if self.raw_notes[index].running.is_none() {
+        if self.sustain {
+            self.raw_notes[index].gate = false;
+            self.raw_notes[index].held = true;
+        } else if self.raw_notes[index].running.is_none() {
             self.raw_notes.remove(index);
         } else {
             self.raw_notes[index].gate = false;
+        }
+    }
+
+    fn push_sustain(&mut self, down: bool) {
+        self.sustain = down;
+        if !down {
+            self.release_held(None);
         }
     }
 
@@ -581,6 +613,101 @@ mod tests {
         sequencer.push_raw_note_on(60, 0.8);
         sequencer.push_raw_note_off(60);
         assert!(collect(&mut sequencer, 0.0, 5.0, stopped()).is_empty());
+    }
+
+    fn starts(events: &[Event]) -> usize {
+        events.iter().filter(|event| matches!(event, Event::NoteStart {..})).count()
+    }
+
+    fn completes(events: &[Event]) -> usize {
+        events.iter().filter(|event| matches!(event, Event::NoteComplete {..})).count()
+    }
+
+    #[test]
+    fn sustain_holds_a_released_key_until_the_pedal_comes_up() {
+        let mut sequencer = sequencer();
+        sequencer.push_sustain(true);
+        sequencer.push_raw_note_on(60, 0.8);
+        assert_eq!(starts(&collect(&mut sequencer, 0.0, 5.0, stopped())), 1);
+        sequencer.push_raw_note_off(60);
+        assert!(collect(&mut sequencer, 5.0, 10.0, stopped()).is_empty(), "the pedal holds the released key");
+        sequencer.push_sustain(false);
+        let released = collect(&mut sequencer, 10.0, 15.0, stopped());
+        assert!(matches!(released[..], [Event::NoteComplete {position, pitch: 60, ..}] if position == 10.0));
+    }
+
+    #[test]
+    fn a_key_released_before_the_pedal_goes_down_is_not_held() {
+        let mut sequencer = sequencer();
+        sequencer.push_raw_note_on(60, 0.8);
+        collect(&mut sequencer, 0.0, 5.0, stopped());
+        sequencer.push_raw_note_off(60);
+        sequencer.push_sustain(true);
+        assert_eq!(completes(&collect(&mut sequencer, 5.0, 10.0, stopped())), 1);
+    }
+
+    #[test]
+    fn a_key_still_down_outlives_the_pedal() {
+        let mut sequencer = sequencer();
+        sequencer.push_raw_note_on(60, 0.8);
+        sequencer.push_sustain(true);
+        collect(&mut sequencer, 0.0, 5.0, stopped());
+        sequencer.push_sustain(false);
+        assert!(collect(&mut sequencer, 5.0, 10.0, stopped()).is_empty(), "the key is still down");
+        sequencer.push_raw_note_off(60);
+        assert_eq!(completes(&collect(&mut sequencer, 10.0, 15.0, stopped())), 1);
+    }
+
+    #[test]
+    fn a_tap_under_the_pedal_sounds_and_is_held() {
+        let mut sequencer = sequencer();
+        sequencer.push_sustain(true);
+        sequencer.push_raw_note_on(60, 0.8);
+        sequencer.push_raw_note_off(60);
+        let events = collect(&mut sequencer, 0.0, 5.0, stopped());
+        assert_eq!((starts(&events), completes(&events)), (1, 0));
+    }
+
+    #[test]
+    fn restriking_a_held_pitch_ends_the_held_voice_first() {
+        let mut sequencer = sequencer();
+        sequencer.push_sustain(true);
+        sequencer.push_raw_note_on(60, 0.8);
+        collect(&mut sequencer, 0.0, 5.0, stopped());
+        sequencer.push_raw_note_off(60);
+        sequencer.push_raw_note_on(60, 0.5);
+        let events = collect(&mut sequencer, 5.0, 10.0, stopped());
+        assert!(matches!(events[..], [Event::NoteComplete {pitch: 60, ..}, Event::NoteStart {pitch: 60, ..}]),
+            "the held voice ends before the new one starts");
+        sequencer.push_raw_note_off(60);
+        sequencer.push_sustain(false);
+        assert_eq!(completes(&collect(&mut sequencer, 10.0, 15.0, stopped())), 1, "one voice was left to end");
+    }
+
+    #[test]
+    fn a_transport_stop_ends_what_the_pedal_holds_and_the_pedal_keeps_working() {
+        let mut sequencer = sequencer();
+        sequencer.push_sustain(true);
+        sequencer.push_raw_note_on(60, 0.8);
+        sequencer.push_raw_note_on(64, 0.8);
+        collect(&mut sequencer, 0.0, 5.0, playing());
+        sequencer.push_raw_note_off(60);
+        assert!(collect(&mut sequencer, 5.0, 10.0, playing()).is_empty());
+        let stopping = collect(&mut sequencer, 10.0, 15.0, stopped());
+        assert!(matches!(stopping[..], [Event::NoteComplete {pitch: 60, ..}]), "the key still down keeps sounding");
+        sequencer.push_raw_note_off(64);
+        assert!(collect(&mut sequencer, 15.0, 20.0, stopped()).is_empty(), "the pedal is still down");
+    }
+
+    #[test]
+    fn a_loop_wrap_does_not_end_what_the_pedal_holds() {
+        let mut sequencer = sequencer();
+        sequencer.push_sustain(true);
+        sequencer.push_raw_note_on(60, 0.8);
+        collect(&mut sequencer, 0.0, 5.0, playing());
+        sequencer.push_raw_note_off(60);
+        let wrap = BlockFlags::create(true, true, true, false);
+        assert!(collect(&mut sequencer, 0.0, 5.0, wrap).is_empty());
     }
 
     #[test]

@@ -19,7 +19,7 @@ import {Promises} from "@opendaw/lib-runtime"
 import {AudioUnitBox, CaptureMidiBox} from "@opendaw/studio-boxes"
 import {NoteSignal} from "@opendaw/studio-adapters"
 import {bpm, ppqn, PPQN} from "@opendaw/lib-dsp"
-import {MidiDevices} from "../midi"
+import {MidiDevices, SustainPolarity} from "../midi"
 import {BrowserContextClock, BrowserMidiInput, ContextClock, MidiInputPort} from "../io"
 import {Capture} from "./Capture"
 import {CaptureDevices} from "./CaptureDevices"
@@ -264,10 +264,28 @@ export class CaptureMidi extends Capture<CaptureMidiBox> {
 
     async #updateStream() {
         const activeNotes = new Int8Array(128)
+        const pedalsDown = new Set<string>()
+        // the unit's pedal is down while any device's pedal is: only that change reaches the engine
+        const movePedal = (deviceId: string, down: boolean): void => {
+            const wasDown = pedalsDown.size > 0
+            if (down) {pedalsDown.add(deviceId)} else {pedalsDown.delete(deviceId)}
+            const isDown = pedalsDown.size > 0
+            if (wasDown !== isDown) {this.#notifier.notify(NoteSignal.sustain(this.uuid, isDown))}
+        }
         this.#stream.ifSome(terminable => terminable.terminate())
         this.#stream = Option.wrap(Terminable.many(
-            this.#input.subscribe(this.deviceId.getValue(), ({data, timeStamp}) => {
+            this.#input.subscribe(this.deviceId.getValue(), ({data, timeStamp, deviceId}) => {
                 if (!this.#filterChannel.mapOr(channel => MidiData.readChannel(data) === channel, true)) {return}
+                if (MidiData.isController(data)) {
+                    const controller = MidiData.readParam1(data)
+                    if (controller === MidiData.Controller.Sustain) {
+                        movePedal(deviceId, SustainPolarity.isDown(deviceId, MidiData.readParam2(data)))
+                    } else if (controller === MidiData.Controller.AllSoundOff
+                        || controller === MidiData.Controller.ResetControllers) {
+                        movePedal(deviceId, false)
+                    }
+                    return
+                }
                 const pitch = MidiData.readPitch(data)
                 if (MidiData.isNoteOn(data)) {
                     activeNotes[pitch]++
@@ -277,11 +295,14 @@ export class CaptureMidi extends Capture<CaptureMidiBox> {
                     this.#notifier.notify({type: "note-off", uuid: this.uuid, pitch, timeStamp})
                 }
             }),
-            Terminable.create(() => activeNotes.forEach((count, pitch) => {
-                for (let index = 0; index < count * 16; index++) {
-                    this.#notifier.notify({type: "note-off", uuid: this.uuid, pitch, timeStamp: performance.now()})
-                }
-            }))))
+            Terminable.create(() => {
+                if (pedalsDown.size > 0) {this.#notifier.notify(NoteSignal.sustain(this.uuid, false))}
+                activeNotes.forEach((count, pitch) => {
+                    for (let index = 0; index < count * 16; index++) {
+                        this.#notifier.notify({type: "note-off", uuid: this.uuid, pitch, timeStamp: performance.now()})
+                    }
+                })
+            })))
     }
 
     #stopStream(): void {

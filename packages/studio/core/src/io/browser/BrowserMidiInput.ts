@@ -27,7 +27,8 @@ export class BrowserMidiInput implements MidiInputPort {
         return Terminable.many(...selected.map(input => Events.subscribe(input, "midimessage", (event: MIDIMessageEvent) => {
             const data = event.data
             if (isDefined(data)) {
-                observer({data, timeStamp: this.#clock.toPerformanceTime(event.timeStamp, performance.now())})
+                const timeStamp = this.#clock.toPerformanceTime(event.timeStamp, performance.now())
+                observer({data, timeStamp, deviceId: input.id})
             }
         })))
     }

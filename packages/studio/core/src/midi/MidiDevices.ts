@@ -136,6 +136,14 @@ export class MidiDevices {
 
     static panic(): void {
         this.get().ifSome((midiAccess: MIDIAccess) => {
+            for (let channel = 0; channel < 16; channel++) {
+                // lifts a held sustain pedal: the inputs only, so no hardware gets its controllers reset
+                const data = MidiData.control(channel, MidiData.Controller.ResetControllers, 0)
+                const event = new MessageEvent("midimessage", {data})
+                for (let input of midiAccess.inputs.values()) {
+                    input.dispatchEvent(event)
+                }
+            }
             for (let note = 0; note < 128; note++) {
                 for (let channel = 0; channel < 16; channel++) {
                     const data = MidiData.noteOff(channel, note)

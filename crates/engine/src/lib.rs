@@ -3861,6 +3861,15 @@ pub extern "C" fn note_signal_audition(pitch: u32, duration: f64, velocity: f32)
     }
 }
 
+#[no_mangle]
+pub extern "C" fn note_signal_sustain(down: u32) {
+    unsafe {
+        if let Some(engine) = ENGINE.get().as_ref() {
+            engine.note_signal(input_uuid(), audio_unit::NoteSignal::Sustain {down: down != 0})
+        }
+    }
+}
+
 /// TS `settings.recording.allowTakes`: while recording WITHOUT takes the loop wrap is suppressed.
 #[no_mangle]
 pub extern "C" fn set_allow_takes(enabled: i32) {

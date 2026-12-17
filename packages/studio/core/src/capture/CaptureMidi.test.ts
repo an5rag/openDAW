@@ -14,7 +14,7 @@ import {
 import {ppqn, PPQN} from "@opendaw/lib-dsp"
 import {MidiData} from "@opendaw/lib-midi"
 import {CaptureMidiBox} from "@opendaw/studio-boxes"
-import {ProjectSkeleton, TransportAnchor} from "@opendaw/studio-adapters"
+import {NoteSignal, ProjectSkeleton, TransportAnchor} from "@opendaw/studio-adapters"
 import type {ProjectEnv} from "../project/ProjectEnv"
 import type {EngineWorklet} from "../EngineWorklet"
 import type {RecordingStart} from "../Engine"
@@ -81,10 +81,14 @@ const setup = async (storeArmed: boolean = true) => {
     const at = (seconds: number) => {clock.now = seconds * 1000.0}
     const key = (pitch: number, from: number, to: number) => {
         at(from)
-        messages.notify({data: MidiData.noteOn(0, pitch, 127), timeStamp: clock.now})
+        messages.notify({data: MidiData.noteOn(0, pitch, 127), timeStamp: clock.now, deviceId: "keys"})
         at(to)
-        messages.notify({data: MidiData.noteOff(0, pitch), timeStamp: clock.now})
+        messages.notify({data: MidiData.noteOff(0, pitch), timeStamp: clock.now, deviceId: "keys"})
     }
+    const control = (deviceId: string, controller: number, value: number) =>
+        messages.notify({data: MidiData.control(0, controller, value), timeStamp: clock.now, deviceId})
+    const pedalMoves: Array<boolean> = []
+    capture.subscribeNotes(signal => {if (NoteSignal.isSustain(signal)) {pedalMoves.push(signal.down)}})
     const play = (contextTime: number, position: ppqn) => {
         worklet.anchors.notify([{kind: "start", contextTime, position, recording: false}])
         worklet.isPlaying.setValue(true)
@@ -98,7 +102,7 @@ const setup = async (storeArmed: boolean = true) => {
         loopArea.enabled.setValue(true)
     })
     const resolve = () => capture.resolveCapture().unwrap("nothing captured")
-    return {project, worklet, audioContext, capture, captureBox, at, key, play, jump, loop, resolve}
+    return {project, worklet, audioContext, capture, captureBox, at, key, control, pedalMoves, play, jump, loop, resolve}
 }
 
 const seconds = (pulses: ppqn) => PPQN.pulsesToSeconds(pulses, 120)
@@ -151,6 +155,35 @@ describe("CaptureMidi", () => {
         key(60, 5.0 + seconds(PPQN.Quarter), 5.0 + seconds(PPQN.Quarter * 2))
         at(6.0)
         expect(Math.round(resolve().origin)).toBe(PPQN.Bar * 2 + PPQN.Quarter)
+    })
+
+    it("holds the unit's pedal down while any device's pedal is, and tells the engine only when that changes", async () => {
+        const {control, pedalMoves} = await setup()
+        control("upper", MidiData.Controller.Sustain, 127)
+        control("lower", MidiData.Controller.Sustain, 127)
+        control("upper", MidiData.Controller.Sustain, 0)
+        expect(pedalMoves).toEqual([true])
+        control("lower", MidiData.Controller.Sustain, 0)
+        expect(pedalMoves).toEqual([true, false])
+    })
+
+    it("lifts the pedal on a controller reset and when the track is disarmed", async () => {
+        const {capture, control, pedalMoves} = await setup()
+        control("reset", MidiData.Controller.Sustain, 127)
+        control("reset", MidiData.Controller.ResetControllers, 0)
+        control("reset", MidiData.Controller.Sustain, 127)
+        capture.armed.setValue(false)
+        expect(pedalMoves).toEqual([true, false, true, false])
+    })
+
+    it("keeps the length the hands played while the pedal is down", async () => {
+        const {key, control, resolve, at} = await setup()
+        at(10.0)
+        control("held", MidiData.Controller.Sustain, 127)
+        key(60, 10.0, 10.25)
+        at(12.0)
+        control("held", MidiData.Controller.Sustain, 0)
+        expect(shape(resolve())).toEqual([[0, PPQN.Quarter / 2]])
     })
 
     it("counts the notes the capture holds", async () => {

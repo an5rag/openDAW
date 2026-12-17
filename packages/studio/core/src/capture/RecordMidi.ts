@@ -181,6 +181,7 @@ export namespace RecordMidi {
             takesWrap() && lap.position < loopArea.to.getValue() && writePosition >= loopArea.to.getValue()
 
         const handleSignal = (signal: NoteSignal): void => {
+            if (NoteSignal.isSustain(signal)) {return}
             const time = timeOf(NoteSignal.isAudition(signal) ? undefined : signal.timeStamp)
             flushHeldPendingNotes(time)
             const lap = lapAt(time)

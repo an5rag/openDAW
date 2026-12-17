@@ -94,6 +94,7 @@ const setup = async ({outputLatency = 0}: { outputLatency?: number } = {}) => {
         worklet.anchors.notify([{kind: "jump", contextTime, position, recording: true}])
     const noteOn = (pitch: number) => notifier.notify({...NoteSignal.on(UUID.generate(), pitch, 1.0), timeStamp: clock.now})
     const noteOff = (pitch: number) => notifier.notify({...NoteSignal.off(UUID.generate(), pitch), timeStamp: clock.now})
+    const pedal = (down: boolean) => notifier.notify(NoteSignal.sustain(UUID.generate(), down))
     // a MIDIMessageEvent carries the time the key was pressed, which can be earlier than the handler runs
     const noteOnStamped = (pitch: number, seconds: number) =>
         notifier.notify({...NoteSignal.on(UUID.generate(), pitch, 1.0), timeStamp: seconds * 1000.0})
@@ -115,7 +116,7 @@ const setup = async ({outputLatency = 0}: { outputLatency?: number } = {}) => {
     })
     const compensate = (seconds: number) => worklet.compensationLatency.setValue(seconds)
     return {
-        project, regions, notes, validate, at, tick, begin, wrapAt, noteOn, noteOff, noteOnStamped, noteOffStamped,
+        project, regions, notes, validate, at, tick, begin, wrapAt, noteOn, noteOff, pedal, noteOnStamped, noteOffStamped,
         stop, restart, loop, compensate
     }
 }
@@ -233,6 +234,22 @@ describe("RecordMidi", () => {
             at(1.0 + seconds(PPQN.Quarter * 2))
             tick()
             expect(notes().map(({position, duration}) => [position, duration])).toEqual([[0, 1440]])
+        })
+
+        it("keeps the length the hands played while the sustain pedal is down", async () => {
+            const {notes, at, tick, begin, noteOn, noteOff, pedal, stop} = await setup()
+            begin(1.0, 0)
+            at(1.0)
+            tick()
+            pedal(true)
+            noteOn(60)
+            at(1.0 + seconds(PPQN.Quarter))
+            noteOff(60)
+            at(1.0 + seconds(PPQN.Bar))
+            tick()
+            pedal(false)
+            stop()
+            expect(notes().map(({position, duration}) => [position, duration])).toEqual([[0, PPQN.Quarter]])
         })
 
         it("keeps the real length of a tap shorter than one playhead update", async () => {

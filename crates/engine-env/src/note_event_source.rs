@@ -12,6 +12,8 @@ pub trait NoteEventSource {
     /// next block and sustains until its note-off. A source that cannot voice live notes ignores them.
     fn push_raw_note_on(&mut self, _pitch: u8, _velocity: f32) {}
     fn push_raw_note_off(&mut self, _pitch: u8) {}
+    /// The live sustain pedal: while down, a released raw note keeps sounding until the pedal comes up.
+    fn push_sustain(&mut self, _down: bool) {}
     /// A scheduled one-shot preview note with a fixed duration in pulses (TS `auditionNote`).
     fn audition_note(&mut self, _pitch: u8, _duration: f64, _velocity: f32) {}
 }

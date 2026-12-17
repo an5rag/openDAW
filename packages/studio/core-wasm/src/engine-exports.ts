@@ -129,6 +129,8 @@ export type EngineExports = {
     note_signal_on: (pitch: number, velocity: number) => void
     note_signal_off: (pitch: number) => void
     note_signal_audition: (pitch: number, duration: number, velocity: number) => void
+    // the live sustain pedal of the unit: while down, a released raw note keeps sounding
+    note_signal_sustain: (down: number) => void
     // CLIP LAUNCHING: write the 16-byte uuid into the input buffer first — a CLIP uuid for play (the
     // engine resolves its track), a TRACK uuid for stop. Transitions queue as 20-byte records
     // [uuid 16][kind u32 LE: 0 started, 1 stopped, 2 obsolete] drained via `clip_changes_take` (reserve

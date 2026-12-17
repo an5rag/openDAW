@@ -14,7 +14,10 @@ export type NoteSignalAudition = {
     velocity: unitValue
 }
 
-export type NoteSignal = NoteSignalOn | NoteSignalOff | NoteSignalAudition
+// the sustain pedal travels with the notes, so a pedal and a key keep the order they were played in
+export type NoteSignalSustain = { type: "sustain", uuid: UUID.Bytes, down: boolean }
+
+export type NoteSignal = NoteSignalOn | NoteSignalOff | NoteSignalAudition | NoteSignalSustain
 
 export namespace NoteSignal {
     export const on = (uuid: UUID.Bytes, pitch: byte, velocity: unitValue): NoteSignalOn =>
@@ -23,10 +26,12 @@ export namespace NoteSignal {
         ({type: "note-off", uuid, pitch})
     export const audition = (uuid: UUID.Bytes, pitch: byte, duration: ppqn, velocity: unitValue): NoteSignalAudition =>
         ({type: "note-audition", uuid, pitch, duration, velocity})
+    export const sustain = (uuid: UUID.Bytes, down: boolean): NoteSignalSustain => ({type: "sustain", uuid, down})
 
     export const isOn = (signal: NoteSignal): signal is NoteSignalOn => signal.type === "note-on"
     export const isOff = (signal: NoteSignal): signal is NoteSignalOff => signal.type === "note-off"
     export const isAudition = (signal: NoteSignal): signal is NoteSignalAudition => signal.type === "note-audition"
+    export const isSustain = (signal: NoteSignal): signal is NoteSignalSustain => signal.type === "sustain"
 
     export const fromEvent = (event: MIDIMessageEvent, uuid: UUID.Bytes): NoteSignal => {
         const data = event.data!

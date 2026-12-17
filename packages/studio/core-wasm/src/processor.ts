@@ -644,6 +644,8 @@ class WasmEngineProcessor extends AudioWorkletProcessor {
             this.#engine.note_signal_off(signal.pitch)
         } else if (NoteSignal.isAudition(signal)) {
             this.#engine.note_signal_audition(signal.pitch, signal.duration, signal.velocity)
+        } else if (NoteSignal.isSustain(signal)) {
+            this.#engine.note_signal_sustain(signal.down ? 1 : 0)
         }
     }
 

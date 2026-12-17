@@ -84,6 +84,16 @@ impl CompositeBinding {
             }
         }
     }
+
+    /// The sustain pedal's targets: every CELL's sequencer. A direct slot (a Playfield pad) ignores the pedal.
+    pub(crate) fn collect_sustain_sources(&self, out: &mut Vec<SharedNoteEventSource>) {
+        for child in &self.members {
+            match &child.body {
+                ChildBody::Slot {cluster, ..} => if self.cell_based() {out.push(cluster.note_source())},
+                ChildBody::Nested {binding} | ChildBody::NestedCell {binding, ..} => binding.collect_sustain_sources(out),
+            }
+        }
+    }
 }
 
 /// What a composite child IS. A direct-instrument child (e.g. a Playfield slot) is an edge-only `SlotCluster`

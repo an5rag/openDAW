@@ -1,6 +1,6 @@
 # MIDI Sustain (issue #498)
 
-**Status (2026-12-11):** partly done. Only the MIDI test page (`packages/app/studio/public/midi-test.html`, with the three polarity modes) shipped. Recommendation F has no code: `CaptureMidi` still drops CC64, there is no polarity setting, sustain lane, hold in the sequencer or Parameter and Forward target. Order step 1 to 4 below are all open.
+**Status (2026-12-17):** step 1 of recommendation F is drafted on branch `midi-sustain-live` (polarity per device, CC64 in the capture, live Hold), see "Step 1 as built" at the end. Steps 2 to 4 are open: there is no sustain lane, no Hold on playback and no Parameter or Forward target. The MIDI test page (`packages/app/studio/public/midi-test.html`) shipped earlier.
 
 A sustain pedal on a MIDI keyboard should hold notes after the keys are released, like on a piano, while
 playing live, while recording and on playback.
@@ -182,3 +182,44 @@ Order:
 2. The lane, recording into it and playback Hold.
 3. Region edits carry the lane.
 4. Parameter and Forward targets.
+
+## Step 1 as built: polarity and the live pedal
+
+Design:
+
+1. `CaptureMidi` reads CC64 on its device and channel, corrects it with `SustainPolarity` and keeps one pedal state per
+   device. The unit's pedal is down while any device's pedal is. Only a change is sent, as a `sustain` note signal on
+   the path note-on and note-off take, so a pedal and a key keep the order they were played in.
+2. The Rust note sequencer marks a raw note released under the pedal as held. A held note ends when the pedal comes
+   up, when its pitch is struck again and when the transport stops. The pedal state itself survives a stop.
+3. A Composite passes the pedal to its cells and nested composites. Playfield pads ignore it.
+4. Recording and the retroactive capture read note-on and note-off only, so recorded notes keep the lengths the hands
+   played. Nothing about the pedal is stored in the project.
+5. `SustainPolarity` keeps the mode per device id in the browser (`opendaw:sustain-polarity`). It is set from the
+   device's entry in the track's "Capture MIDI" menu, which also shows what Auto detected.
+6. Panic sends Reset All Controllers (CC121) to the inputs before its note-offs. CC120 and CC121 from a device lift
+   its pedal whatever its polarity. A rebuilt stream (device change, disarm) lifts the pedal too.
+7. `MidiInputMessage` carries the `deviceId` it came from. A host with its own `MidiInputPort` has to set it.
+
+Where it differs from the text above, to decide:
+
+1. Edge case 2: any device's pedal holds every live note of the unit, not only that device's notes. Holding per device
+   needs a source id on every raw note signal (an ABI change). One pedal per unit is also what the lane of step 2 does.
+2. Edge case 3: a loop wrap or a locate does not end what the live pedal holds, the same as a key that is still down:
+   the foot is still on the pedal, and the engine cannot tell a wrap from a locate. The lane of step 2 can end its
+   holds on a discontinuity.
+3. Auto decides once per page load and does not store it, so a wrong guess does not outlive the session.
+4. Auto reads the first small value of a half-damper pedal (continuous CC64) as an inverted press. Such a pedal
+   needs "As is" until Auto looks at more than its first message.
+
+Acceptance:
+
+1. `crates/engine-env/src/note_sequencer.rs`: hold until pedal up, a key released before the pedal is not held, a key
+   still down outlives the pedal, a tap under the pedal, restrike, transport stop, loop wrap.
+2. `crates/engine/src/audio_unit/tests.rs`: the signal reaches a leaf sequencer, a layer gets it and pads do not.
+3. `packages/studio/core-wasm/test/sustain-pedal.test.ts`: the same through the wasm exports with a voice-counting
+   instrument.
+4. `CaptureMidi.test.ts`: one signal per change across two devices, lift on CC121 and on disarm, captured lengths.
+   `RecordMidi.test.ts`: recorded lengths. `SustainPolarity.test.ts`: Auto, the fixed modes, storage.
+5. Not covered by a test: the worklet branch in `processor.ts` that calls `note_signal_sustain`, the menu, and a real
+   pedal on a real keyboard.

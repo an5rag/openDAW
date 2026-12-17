@@ -1,4 +1,13 @@
-import {AudioDevices, Capture, CaptureAudio, CaptureMidi, MenuItem, MidiDevices, Recording} from "@opendaw/studio-core"
+import {
+    AudioDevices,
+    Capture,
+    CaptureAudio,
+    CaptureMidi,
+    MenuItem,
+    MidiDevices,
+    Recording,
+    SustainPolarity
+} from "@opendaw/studio-core"
 import {Arrays, Editing, int, isInstanceOf, Option} from "@opendaw/lib-std"
 import {CaptureAudioBox} from "@opendaw/studio-boxes"
 import {IconSymbol} from "@opendaw/studio-enums"
@@ -73,6 +82,19 @@ export namespace MenuCapture {
                         }
                     }
                 })
+            const polarityLabel = (mode: SustainPolarity.Mode, deviceId: string): string => {
+                if (mode === "as-is") {return "As is"}
+                if (mode === "inverted") {return "Inverted"}
+                return SustainPolarity.detectedInverted(deviceId)
+                    .mapOr(inverted => inverted ? "Auto (reads inverted)" : "Auto (reads as is)", "Auto")
+            }
+            const createPolarityItem = (deviceId: string) => MenuItem.default({
+                label: "Sustain Pedal", separatorBefore: true
+            }).setRuntimeChildrenProcedure(parent => parent.addMenuItem(...SustainPolarity.Modes
+                .map(mode => MenuItem.default({
+                    label: polarityLabel(mode, deviceId),
+                    checked: SustainPolarity.modeOf(deviceId) === mode
+                }).setTriggerProcedure(() => SustainPolarity.setMode(deviceId, mode)))))
             const createMIDIInputMenuItem = (device: MIDIInput, index: int, openSoftwareKeyboard: boolean = false) => {
                 const optDeviceId = Option.wrap(device.id)
                 const sameDevice = currentDeviceId.getValue().equals(optDeviceId)
@@ -86,6 +108,7 @@ export namespace MenuCapture {
                             createFilteredItem(optDeviceId, Option.wrap(channel),
                                 `Channel ${channel + 1}`,
                                 channelField.getValue() === channel && sameDevice, openSoftwareKeyboard), 16))
+                    if (device !== MidiDevices.softwareMIDIInput) {parent.addMenuItem(createPolarityItem(device.id))}
                 })
             }
             parent.addMenuItem(MenuItem.header({label: "Devices", icon: IconSymbol.Midi}))

@@ -239,7 +239,8 @@ fn edit_bound_region(curve: &ParamCurve, region: Uuid, update: &Update) -> bool 
 pub(crate) enum NoteSignal {
     On {pitch: u8, velocity: f32},
     Off {pitch: u8},
-    Audition {pitch: u8, duration: f64, velocity: f32}
+    Audition {pitch: u8, duration: f64, velocity: f32},
+    Sustain {down: bool}
 }
 
 /// Route a live note signal to the unit's note sources: the leaf sequencer, or every composite SLOT's
@@ -249,7 +250,10 @@ pub(crate) fn note_signal_to_unit(unit: &AudioUnitBinding, signal: NoteSignal) {
     let mut sources: Vec<SharedNoteEventSource> = Vec::new();
     match unit.wired.as_ref() {
         Some(Wired::Leaf(chain)) => sources.push(chain.sequencer.clone()),
-        Some(Wired::Composite(wired)) => wired.binding.collect_note_sources(&mut sources),
+        Some(Wired::Composite(wired)) => match signal {
+            NoteSignal::Sustain {..} => wired.binding.collect_sustain_sources(&mut sources),
+            _ => wired.binding.collect_note_sources(&mut sources)
+        },
         Some(Wired::MidiOut(wired)) => sources.push(wired.sequencer.clone()),
         _ => {}
     }
@@ -258,7 +262,8 @@ pub(crate) fn note_signal_to_unit(unit: &AudioUnitBinding, signal: NoteSignal) {
         match signal {
             NoteSignal::On {pitch, velocity} => source.push_raw_note_on(pitch, velocity),
             NoteSignal::Off {pitch} => source.push_raw_note_off(pitch),
-            NoteSignal::Audition {pitch, duration, velocity} => source.audition_note(pitch, duration, velocity)
+            NoteSignal::Audition {pitch, duration, velocity} => source.audition_note(pitch, duration, velocity),
+            NoteSignal::Sustain {down} => source.push_sustain(down)
         }
     }
 }

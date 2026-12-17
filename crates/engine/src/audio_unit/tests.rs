@@ -374,6 +374,27 @@ fn live_note_signal_reaches_the_leaf_sequencer() {
     assert!(matches!(events[0], engine_env::event::Event::NoteComplete {pitch: 60, ..}));
 }
 
+#[test]
+fn live_sustain_signal_holds_a_released_key_in_the_leaf_sequencer() {
+    let mut engine = engine_with_devices();
+    engine.graph = unit_graph();
+    let mut unit = engine.build_unit(UNIT);
+    engine.reconcile_one(&mut unit);
+    super::note_signal_to_unit(&unit, super::NoteSignal::Sustain {down: true});
+    super::note_signal_to_unit(&unit, super::NoteSignal::On {pitch: 60, velocity: 0.9});
+    let sequencer = leaf_sequencer(&unit);
+    let stopped = engine_env::block_flags::BlockFlags::create(false, false, false, false);
+    let mut events: Vec<engine_env::event::Event> = Vec::new();
+    sequencer.borrow_mut().process_notes(0.0, 5.0, stopped, &mut |event| events.push(event));
+    super::note_signal_to_unit(&unit, super::NoteSignal::Off {pitch: 60});
+    events.clear();
+    sequencer.borrow_mut().process_notes(5.0, 10.0, stopped, &mut |event| events.push(event));
+    assert!(events.is_empty(), "the pedal holds the released key: {events:?}");
+    super::note_signal_to_unit(&unit, super::NoteSignal::Sustain {down: false});
+    sequencer.borrow_mut().process_notes(10.0, 15.0, stopped, &mut |event| events.push(event));
+    assert!(matches!(events[..], [engine_env::event::Event::NoteComplete {pitch: 60, ..}]));
+}
+
 // ---- MIDI-output unit (engine-side instrument, TS MIDIOutputDeviceProcessor) ----
 const MIDI_DEV: Uuid = [30u8; 16];
 const MIDI_TARGET: Uuid = [31u8; 16];
@@ -1878,6 +1899,20 @@ fn a_layer_hosts_a_nested_composite() {
         _ => panic!("expected a composite chain")
     }
     assert_eq!(sources.len(), 3, "live notes reach both nested pads and layer B");
+}
+
+#[test]
+fn the_sustain_pedal_reaches_a_layer_and_skips_the_pads() {
+    let mut engine = nested_layer_engine();
+    engine.graph = BoxGraph::from_boxes(nested_layer_boxes());
+    let mut unit = engine.build_unit(UNIT);
+    engine.reconcile_one(&mut unit);
+    let mut sources: Vec<engine_env::note_event_instrument::SharedNoteEventSource> = Vec::new();
+    match unit.wired.as_ref().expect("wired") {
+        Wired::Composite(composite) => composite.binding.collect_sustain_sources(&mut sources),
+        _ => panic!("expected a composite chain")
+    }
+    assert_eq!(sources.len(), 1, "the pedal holds layer B, the two pads ignore it");
 }
 
 #[test]

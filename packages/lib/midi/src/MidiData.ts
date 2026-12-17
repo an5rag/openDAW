@@ -8,6 +8,8 @@ export namespace MidiData {
         Start = 0xFA, Continue = 0xFB, Stop = 0xFC, Clock = 0xF8, Position = 0xF2
     }
 
+    export enum Controller {Sustain = 64, AllSoundOff = 120, ResetControllers = 121}
+
     export const readCommand = (data: Uint8Array) => data[0] & 0xF0
     export const readChannel = (data: Uint8Array) => data[0] & 0x0F
     export const readParam1 = (d: Uint8Array) => d.length > 1 ? d[1] & 0xFF : 0
